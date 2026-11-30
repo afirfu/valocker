@@ -283,10 +283,19 @@
         }
 
         .built-gt .gun-still {
-            max-width: 100%;
-            max-height: 100%;
+            grid-area: 1 / 1;
+            max-width: calc(100% - 20px);
+            max-height: 62%;
+            width: auto;
+            height: auto;
             object-fit: contain;
+            object-position: center;
             background: transparent;
+            opacity: 1;
+            transform: none;
+            pointer-events: none;
+            filter: none;
+            transition: opacity 0.35s ease, transform 0.35s ease;
         }
 
         .built-gt .gun-still-open {
@@ -324,23 +333,16 @@
             height: auto;
             object-fit: contain;
             object-position: center;
-            opacity: 0;
-            transform: translateY(14px) scale(0.72);
+            opacity: 1;
+            transform: none;
             pointer-events: none;
-            filter: var(--gun-icon) blur(6px);
+            filter: var(--gun-icon);
             transition: opacity 0.35s ease, transform 0.35s ease, filter 0.35s ease;
         }
 
-        .built-gt:hover .gun-name {
+        .built-gt:not(.is-locked) .gun-name {
             opacity: 0;
-            transform: translateY(-12px) scale(0.88);
-            filter: blur(4px);
-        }
-
-        .built-gt:hover .gun-icon {
-            opacity: 1;
-            transform: translateY(0) scale(1);
-            filter: var(--gun-icon) blur(0);
+            pointer-events: none;
         }
 
         .built-plus-mark {
@@ -356,10 +358,11 @@
             transition: opacity 0.35s ease, transform 0.35s ease, filter 0.35s ease;
         }
 
-        body.is-building .built-gt:not(.is-locked):hover .gun-icon {
+        body.is-building .built-gt:not(.is-locked):hover .gun-icon,
+        body.is-building .built-gt:not(.is-locked):hover .gun-still {
             opacity: 0;
             transform: translateY(14px) scale(0.72);
-            filter: var(--gun-icon) blur(6px);
+            filter: blur(6px);
         }
 
         body.is-building .built-gt:not(.is-locked):hover .built-plus-mark {
@@ -443,6 +446,7 @@
 
         body.is-refreshing .built-gt:not(.is-locked) .gun-name,
         body.is-refreshing .built-gt:not(.is-locked) .gun-icon,
+        body.is-refreshing .built-gt:not(.is-locked) .gun-still,
         body.is-refreshing .built-gt:not(.is-locked) .built-plus-mark {
             opacity: 0;
             transform: translateY(-12px) scale(0.88);
@@ -501,6 +505,22 @@
 
         .workshop-table.is-chat-open {
             grid-template-rows: auto minmax(0, 1fr) minmax(8rem, 0.42fr);
+        }
+
+        .workshop-table.is-history .workshop-chat textarea,
+        .workshop-table.is-history .workshop-i2i {
+            opacity: 0.45;
+        }
+
+        .workshop-table.is-history .workshop-foot.is-ref,
+        .workshop-table.is-history .workshop-refcell {
+            cursor: default;
+        }
+
+        .workshop-ref-open {
+            display: block;
+            width: 100%;
+            height: 100%;
         }
 
         .workshop-bar,
@@ -656,8 +676,24 @@
             pointer-events: none;
         }
 
-        .workshop-mesh.has-still .built-slash {
+        .workshop-mesh.has-still .built-slash,
+        .workshop-mesh.has-template .built-slash {
             display: none;
+        }
+
+        .workshop-template {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            color: var(--table-fg);
+        }
+
+        .workshop-template svg {
+            display: block;
+            width: 100%;
+            height: 100%;
         }
 
         .workshop-foot.is-generate,
@@ -786,9 +822,12 @@
 
         .workshop-refcell,
         .workshop-foot.is-ref {
-            justify-content: flex-start;
-            gap: 6px;
-            padding: 4px 8px;
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+            justify-content: stretch;
+            align-items: stretch;
+            gap: 0;
+            padding: 0;
             cursor: pointer;
         }
 
@@ -798,10 +837,60 @@
             outline-offset: -3px;
         }
 
+        .workshop-ref-main {
+            display: flex;
+            align-items: center;
+            justify-content: flex-start;
+            gap: 6px;
+            min-width: 0;
+            height: 100%;
+            padding: 4px 8px;
+            overflow: hidden;
+        }
+
         .workshop-refcell .workshop-ref-label,
         .workshop-foot .workshop-ref-label {
             font-size: var(--fs-caption);
             opacity: 0.8;
+        }
+
+        .workshop-i2i {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 0;
+            min-width: 0;
+            height: 100%;
+            border-left: 1px solid var(--table-border);
+            cursor: default;
+            font-size: var(--fs-caption);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .workshop-i2i[aria-disabled="true"] {
+            opacity: 0.4;
+            pointer-events: none;
+        }
+
+        .workshop-i2i button {
+            margin: 0;
+            padding: 0 6px;
+            border: none;
+            border-radius: 0;
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            line-height: 1;
+            cursor: pointer;
+        }
+
+        .workshop-i2i button:disabled {
+            cursor: default;
+        }
+
+        .workshop-i2i-val {
+            min-width: 3.6rem;
+            text-align: center;
         }
 
         .workshop-refs {
@@ -1046,7 +1135,8 @@
     <script src="./theme.js"></script>
     <script src="./profile.js?v=pfp4"></script>
     <script src="./crosshair.js"></script>
-    <script src="./built.js?v=ws12"></script>
+    <script src="./gt-templates.js?v=gt2"></script>
+    <script src="./built.js?v=ws21"></script>
     <script>
       window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
     </script>

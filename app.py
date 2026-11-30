@@ -10,8 +10,8 @@ from io import BytesIO
 from flask import Flask, Response, jsonify, request, send_from_directory
 
 from export_docx import build_locker_docx, sanitize_groups
-from generate import GenerateError, generate_status, run_generate
-from workshop_vault import latest_bundle_still, list_bundles, list_commits, list_publishes, publish_commit, read_local_still, save_commit
+from generate import GenerateError, generate_status, repair_stills, run_generate
+from workshop_vault import latest_bundle_still, list_bundles, list_commits, list_publishes, publish_commit, read_local_ref, read_local_still, save_commit
 from kill_audio import resolve_kill_audio
 from server import (
     COOKIE_NAME,
@@ -128,6 +128,11 @@ def crosshair_js():
 @app.get("/built.js")
 def built_js():
     return send_from_directory(PUBLIC, "built.js")
+
+
+@app.get("/gt-templates.js")
+def gt_templates_js():
+    return send_from_directory(PUBLIC, "gt-templates.js")
 
 
 @app.get("/api/session")
@@ -281,6 +286,7 @@ def api_generate():
             str(result.get("prompt") or ""),
             str(result.get("src") or ""),
             str(body.get("parent_id") or ""),
+            body.get("form"),
         )
         result["commit"] = commit
         result["src"] = commit["src"] or result.get("src")
@@ -305,6 +311,17 @@ def api_workshop_commits():
         "bundles": list_bundles(user_id),
         "bundle_src": "" if commits else latest_bundle_still(user_id, bundle, weapon),
     })
+
+
+@app.post("/api/workshop/repair")
+def api_workshop_repair():
+    user, error = require_owner()
+    if error:
+        return error
+    try:
+        return jsonify(repair_stills(int(user["id"])))
+    except GenerateError as err:
+        return jsonify({"error": str(err)}), err.status
 
 
 @app.post("/api/workshop/publish")
@@ -336,6 +353,15 @@ def api_workshop_still(commit_id: str):
     found = read_local_still(commit_id)
     if not found:
         return jsonify({"error": "Still is gone"}), HTTPStatus.NOT_FOUND
+    payload, ctype = found
+    return Response(payload, mimetype=ctype, headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/workshop/ref/<commit_id>/<slot>/<int:index>")
+def api_workshop_ref(commit_id: str, slot: str, index: int):
+    found = read_local_ref(commit_id, slot, index)
+    if not found:
+        return jsonify({"error": "Ref is gone"}), HTTPStatus.NOT_FOUND
     payload, ctype = found
     return Response(payload, mimetype=ctype, headers={"Cache-Control": "public, max-age=86400"})
 

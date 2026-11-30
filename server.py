@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from export_docx import build_locker_docx, sanitize_groups
-from generate import GenerateError, generate_status, run_generate
+from generate import GenerateError, generate_status, repair_stills, run_generate
 from kill_audio import resolve_kill_audio
 from workshop_vault import (
     latest_bundle_still,
@@ -24,6 +24,7 @@ from workshop_vault import (
     list_commits,
     list_publishes,
     publish_commit,
+    read_local_ref,
     read_local_still,
     save_commit,
 )
@@ -432,6 +433,11 @@ class VaLockerHandler(SimpleHTTPRequestHandler):
         if parsed.path.startswith("/api/workshop/still/"):
             self.handle_workshop_still(parsed.path.rsplit("/", 1)[-1])
             return
+        if parsed.path.startswith("/api/workshop/ref/"):
+            parts = [part for part in parsed.path.split("/") if part]
+            if len(parts) >= 5:
+                self.handle_workshop_ref(parts[3], parts[4], parts[5] if len(parts) > 5 else "0")
+                return
         super().do_GET()
 
     def do_POST(self) -> None:
@@ -449,6 +455,7 @@ class VaLockerHandler(SimpleHTTPRequestHandler):
             "/api/recover/reset": self.handle_recover_reset,
             "/api/generate": self.handle_generate,
             "/api/workshop/publish": self.handle_workshop_publish,
+            "/api/workshop/repair": self.handle_workshop_repair,
         }
         handler = routes.get(parsed.path)
         if not handler:
@@ -568,6 +575,7 @@ class VaLockerHandler(SimpleHTTPRequestHandler):
             str(result.get("prompt") or ""),
             str(result.get("src") or ""),
             str(body.get("parent_id") or ""),
+            body.get("form"),
         )
         result["commit"] = commit
         result["src"] = commit["src"] or result.get("src")
@@ -602,6 +610,26 @@ class VaLockerHandler(SimpleHTTPRequestHandler):
                 str(user["username"] or ""),
             )
         )
+
+    def handle_workshop_repair(self) -> None:
+        user = self.require_owner()
+        if not user:
+            return
+        self.send_json(repair_stills(int(user["id"])))
+
+    def handle_workshop_ref(self, commit_id: str, slot: str, index: str) -> None:
+        found = read_local_ref(commit_id, slot, index)
+        if not found:
+            self.send_json({"error": "Ref is gone"}, HTTPStatus.NOT_FOUND)
+            return
+        payload, ctype = found
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "public, max-age=86400")
+        self.apply_cors()
+        self.end_headers()
+        self.wfile.write(payload)
 
     def handle_workshop_still(self, commit_id: str) -> None:
         found = read_local_still(commit_id)

@@ -7,5 +7,8 @@ icons-preview/
 .vercel
 .venv/
 data/stills/
+data/refs/
+*.blend1
+.cursor/
 
 .vercel

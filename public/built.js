@@ -227,7 +227,7 @@ async function fillGunIcons(slots) {
 const board = document.getElementById("built-board");
 if (board) {
   const slots = renderBuiltBoard(board, BUILT_COLUMNS);
-  fillGunIcons(slots).then(() => loadExploreStills(false));
+  fillGunIcons(slots).then(() => loadExploreStills(true));
 }
 
 const OWNER_USERNAME = "zapirpi";
@@ -311,7 +311,9 @@ const builtState = {
   exploreCycle: 0,
   refreshing: false,
   workshop: null,
+  workshopReady: false,
   publishes: {},
+  userBundle: "",
 };
 
 const USERNAME_KEY = "valocker-username";
@@ -388,36 +390,192 @@ function workshopApi(path) {
 }
 
 function canPublish(project) {
-  return Boolean(String(project?.concept?.text || "").trim() && project?.still?.src && project?.commitId);
+  return Boolean(project?.commitId && project?.still?.src);
 }
 
-function syncPublishButton() {
-  const button = workshopTable?.querySelector("[data-publish]");
-  if (!button) return;
-  button.disabled = generateBusy || !canPublish(builtState.workshop);
+function isDraft(project) {
+  return !project?.commitId;
 }
 
-function currentCommitIndex(project) {
-  const commits = project.commits || [];
+function slotHasConcept(slot) {
+  return Boolean(String(slot?.text || "").trim() || (slot?.refs || []).length);
+}
+
+function hasConcept(project) {
+  if (!project) return false;
+  if (slotHasConcept(project.concept)) return true;
+  return kitFor(project.weapon).some((part) => slotHasConcept(project.parts[part.id]));
+}
+
+function canGenerate(project) {
+  return Boolean(project && builtState.workshopReady && isDraft(project) && !generateBusy && hasConcept(project));
+}
+
+function lastCommit(project) {
+  const commits = project?.commits || [];
+  return commits[commits.length - 1] || null;
+}
+
+function versionIndex(project) {
+  const commits = project?.commits || [];
+  if (!project?.commitId) return commits.length;
   const index = commits.findIndex((commit) => commit.id === project.commitId);
-  return index < 0 ? commits.length - 1 : index;
+  return index < 0 ? commits.length : index;
 }
 
-function applyCommit(project, commit) {
+function refsFromForm(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((item, index) => {
+      if (typeof item === "string" && item) return { name: `ref-${index + 1}`, src: item };
+      if (item?.src) return { name: item.name || `ref-${index + 1}`, src: item.src };
+      return null;
+    })
+    .filter(Boolean);
+}
+
+function draftStorageKey(project) {
+  const user = String(builtState.user?.username || "").trim().toLowerCase();
+  return `valocker-workshop-draft:${user}:${project.weapon}:${project.name || "Draft1"}`;
+}
+
+function slotStrength(slot, fallback) {
+  if (slot?.i2iStrength != null) return clampI2i(slot.i2iStrength);
+  if (slot?.strength != null) return clampI2i(slot.strength);
+  return clampI2i(fallback);
+}
+
+function clearForm(project) {
+  project.concept = emptySlot();
+  for (const part of kitFor(project.weapon)) project.parts[part.id] = emptySlot();
+  project.i2iStrength = 0.62;
+  project.still = null;
+  project.commitId = "";
+}
+
+function applyMuseum(project, commit) {
   if (!commit) {
-    project.commitId = "";
-    project.still = null;
-    project.rev = 1;
+    clearForm(project);
     return;
   }
   project.commitId = commit.id;
-  project.rev = currentCommitIndex(project) + 1;
   project.still = {
     src: commit.src,
     prompt: commit.prompt || "",
     at: Date.now(),
     id: commit.id,
   };
+  const form = commit.form || {};
+  const concept = form.concept || {};
+  project.concept = {
+    text: String(concept.text || commit.notes || ""),
+    refs: refsFromForm(concept.refs),
+    i2iStrength: slotStrength(concept, form.strength),
+  };
+  const parts = form.parts || {};
+  for (const part of kitFor(project.weapon)) {
+    const slot = parts[part.id] || {};
+    project.parts[part.id] = {
+      text: String(slot.text || ""),
+      refs: refsFromForm(slot.refs),
+      i2iStrength: slotStrength(slot, form.strength),
+    };
+  }
+  project.i2iStrength = slotStrength(project.concept, form.strength);
+  project.rev = versionIndex(project) + 1;
+}
+
+function readDraft(project) {
+  try {
+    const data = JSON.parse(localStorage.getItem(draftStorageKey(project)) || "null");
+    if (!data || typeof data !== "object") return false;
+    project.concept.text = String(data.concept?.text || "");
+    project.concept.refs = Array.isArray(data.concept?.refs) ? data.concept.refs.filter((ref) => ref?.src) : [];
+    project.concept.i2iStrength = slotStrength(data.concept, data.i2iStrength);
+    project.i2iStrength = project.concept.i2iStrength;
+    project.exploded = Boolean(data.exploded);
+    project.chatOpen = Boolean(data.chatOpen);
+    if (Array.isArray(data.colWeights) && data.colWeights.length === kitFor(project.weapon).length) {
+      project.colWeights = data.colWeights.map((weight) => Math.max(0.35, Number(weight) || 1));
+    }
+    for (const part of kitFor(project.weapon)) {
+      const saved = data.parts?.[part.id];
+      project.parts[part.id].text = String(saved?.text || "");
+      project.parts[part.id].refs = Array.isArray(saved?.refs) ? saved.refs.filter((ref) => ref?.src) : [];
+      project.parts[part.id].i2iStrength = slotStrength(saved, data.i2iStrength);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function writeDraft(project) {
+  if (!project || !isDraft(project)) return;
+  try {
+    localStorage.setItem(
+      draftStorageKey(project),
+      JSON.stringify({
+        concept: project.concept,
+        parts: project.parts,
+        i2iStrength: project.i2iStrength,
+        exploded: project.exploded,
+        chatOpen: project.chatOpen,
+        colWeights: project.colWeights,
+      })
+    );
+  } catch {
+    /* quota */
+  }
+}
+
+function inheritRefPointers(project) {
+  const form = lastCommit(project)?.form || {};
+  const concept = form.concept || {};
+  project.concept = {
+    text: "",
+    refs: refsFromForm(concept.refs),
+    i2iStrength: slotStrength(concept, form.strength),
+  };
+  const parts = form.parts || {};
+  for (const part of kitFor(project.weapon)) {
+    const slot = parts[part.id] || {};
+    project.parts[part.id] = {
+      text: "",
+      refs: refsFromForm(slot.refs),
+      i2iStrength: slotStrength(slot, form.strength),
+    };
+  }
+  project.i2iStrength = project.concept.i2iStrength;
+}
+
+function showDraft(project) {
+  project.commitId = "";
+  project.still = null;
+  project.rev = (project.commits || []).length + 1;
+  if (readDraft(project)) return;
+  if ((project.commits || []).length) inheritRefPointers(project);
+}
+
+function walkVersion(project, delta) {
+  const commits = project.commits || [];
+  const index = versionIndex(project) + delta;
+  if (index < 0 || index > commits.length) return false;
+  if (isDraft(project)) writeDraft(project);
+  if (index === commits.length) showDraft(project);
+  else applyMuseum(project, commits[index]);
+  return true;
+}
+
+function syncGenerateButton() {
+  const go = workshopTable?.querySelector("[data-generate]");
+  if (!go) return;
+  go.disabled = !canGenerate(builtState.workshop);
+  go.textContent = generateBusy ? "Generating…" : "Generate";
+}
+
+function currentCommitIndex(project) {
+  return versionIndex(project);
 }
 
 function adoptSharedBundle(project, names) {
@@ -491,7 +649,11 @@ async function switchBundle(name) {
   project.commitId = "";
   project.still = null;
   project.commits = [];
+  project.bundleStill = "";
+  builtState.workshopReady = false;
+  paintWorkshop();
   await loadWorkshopCommits(project);
+  builtState.workshopReady = true;
   persistProject();
   paintWorkshop();
   paintBundleSelect(project, [...bundleEl.options].map((opt) => opt.value).filter((value) => value && value !== "__new__").concat(name));
@@ -508,9 +670,20 @@ async function loadWorkshopCommits(project) {
     if (!response.ok) return;
     const data = await response.json();
     project.commits = Array.isArray(data.commits) ? data.commits : [];
+    if (!project.commits.length && (project.name === "Draft1" || !project.name)) {
+      const listed = data.bundles || [];
+      const hint = lastBundleName();
+      const fallback = listed.includes(hint) && hint !== "Draft1" ? hint : listed.filter((name) => name && name !== "Draft1").pop();
+      if (fallback && fallback !== project.name) {
+        project.name = fallback;
+        paintBundleSelect(project, listed.concat(fallback));
+        return loadWorkshopCommits(project);
+      }
+    }
     project.bundleStill = project.commits.length ? "" : String(data.bundle_src || "");
-    const current = project.commits.find((commit) => commit.id === project.commitId) || project.commits[project.commits.length - 1];
-    if (current) applyCommit(project, current);
+    const latest = lastCommit(project);
+    if (latest) applyMuseum(project, latest);
+    else showDraft(project);
   } catch {
     /* keep draft */
   }
@@ -527,12 +700,21 @@ function showWorkshopToast(message, ms = 2800) {
   }, ms);
 }
 
+function isRefPointer(src) {
+  const raw = String(src || "").trim();
+  return raw.startsWith("https://") || raw.startsWith("http://") || raw.includes("/api/workshop/ref/");
+}
+
 function packRef(src) {
-  const match = String(src || "").match(/^data:(image\/(?:jpeg|png|webp));base64,([\s\S]+)$/i);
-  if (!match) return null;
-  const data = match[2].replace(/\s+/g, "");
-  if (!data || data.length > 400000) return null;
-  return { mime: match[1].toLowerCase(), data };
+  const raw = String(src || "").trim();
+  const match = raw.match(/^data:(image\/(?:jpeg|png|webp));base64,([\s\S]+)$/i);
+  if (match) {
+    const data = match[2].replace(/\s+/g, "");
+    if (!data || data.length > 400000) return null;
+    return { mime: match[1].toLowerCase(), data };
+  }
+  if (isRefPointer(raw)) return { src: raw };
+  return null;
 }
 
 function packSlotRefs(slot, limit) {
@@ -545,6 +727,26 @@ function packSlotRefs(slot, limit) {
   return refs;
 }
 
+function formPayload(project) {
+  const parts = {};
+  for (const part of kitFor(project.weapon)) {
+    parts[part.id] = {
+      text: project.parts[part.id]?.text || "",
+      refs: (project.parts[part.id]?.refs || []).map((ref) => ({ src: ref.src })),
+      strength: slotStrength(project.parts[part.id]),
+    };
+  }
+  return {
+    strength: slotStrength(project.concept, project.i2iStrength),
+    concept: {
+      text: project.concept.text || "",
+      refs: (project.concept.refs || []).map((ref) => ({ src: ref.src })),
+      strength: slotStrength(project.concept, project.i2iStrength),
+    },
+    parts,
+  };
+}
+
 function buildGenerateBody(project) {
   let left = 4;
   const conceptRefs = packSlotRefs(project.concept, left);
@@ -553,39 +755,54 @@ function buildGenerateBody(project) {
   for (const part of kitFor(project.weapon)) {
     const refs = packSlotRefs(project.parts[part.id], left);
     left -= refs.length;
-    parts[part.id] = { text: project.parts[part.id]?.text || "", refs };
+    parts[part.id] = {
+      text: project.parts[part.id]?.text || "",
+      refs,
+      strength: slotStrength(project.parts[part.id]),
+    };
   }
+  const parent = lastCommit(project);
+  const strength = slotStrength(project.concept, project.i2iStrength);
   return {
     weapon: project.weapon,
     name: project.name,
-    parent_id: project.commitId || "",
-    base_src: project.still?.src || project.bundleStill || "",
-    concept: { text: project.concept.text || "", refs: conceptRefs },
+    parent_id: parent?.id || "",
+    base_src: parent?.src || project.bundleStill || gtTemplateSrc(project) || "",
+    strength,
+    concept: { text: project.concept.text || "", refs: conceptRefs, strength },
     parts,
+    form: formPayload(project),
   };
 }
 
 async function requestGenerate() {
   const project = builtState.workshop;
-  if (!project || generateBusy) return;
+  if (!canGenerate(project)) return;
   generateBusy = true;
   paintWorkshop();
   try {
+    const body = buildGenerateBody(project);
+    if (!body.base_src && window.ValockerTemplates?.rasterize) {
+      body.base_src = await window.ValockerTemplates.rasterize(gtKlass(project), "2d");
+    }
     const response = await fetch(generateUrl(), {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(buildGenerateBody(project)),
+      body: JSON.stringify(body),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || "Generate failed");
     if (builtState.workshop?.weapon === project.weapon) {
-      const commit = data.commit || { id: "", src: data.src, prompt: data.prompt || "" };
+      const commit = data.commit || { id: "", src: data.src, prompt: data.prompt || "", form: formPayload(project) };
       if (commit.id) {
-        builtState.workshop.commits = [...(builtState.workshop.commits || []).filter((row) => row.id !== commit.id), commit];
-        applyCommit(builtState.workshop, commit);
-      } else {
-        builtState.workshop.still = { src: data.src, prompt: data.prompt || "", at: Date.now() };
+        builtState.workshop.commits = [...(builtState.workshop.commits || []), commit];
+        try {
+          localStorage.removeItem(draftStorageKey(project));
+        } catch {
+          /* ignore */
+        }
+        applyMuseum(builtState.workshop, commit);
       }
       persistProject();
     }
@@ -648,8 +865,39 @@ function localBundleNames() {
   return names;
 }
 
+function clampI2i(value) {
+  const number = Number(value);
+  const unit = Number.isFinite(number) ? (number > 1 ? number / 100 : number) : 0.62;
+  return Math.min(1, Math.max(0, Math.round(unit * 100) / 100));
+}
+
+function i2iLabel(value) {
+  return `${(clampI2i(value) * 100).toFixed(2)}%`;
+}
+
+function gtKlass(project) {
+  return WEAPON_CLASS[project?.weapon] || "rifle";
+}
+
+function gtTemplateSrc(project) {
+  return window.ValockerTemplates?.png(gtKlass(project), "2d") || "";
+}
+
+function makeTemplate(klass, mode) {
+  const wrap = document.createElement("div");
+  wrap.className = "workshop-template";
+  wrap.dataset.mode = mode;
+  window.ValockerTemplates?.mount(wrap, klass, mode);
+  return wrap;
+}
+
+function hasI2iParent(project) {
+  if (!isDraft(project)) return false;
+  return Boolean(lastCommit(project)?.src || project?.bundleStill || window.ValockerTemplates);
+}
+
 function emptySlot() {
-  return { text: "", refs: [] };
+  return { text: "", refs: [], i2iStrength: 0.62 };
 }
 
 function makeProject(weapon) {
@@ -669,6 +917,7 @@ function makeProject(weapon) {
     parts,
     still: null,
     bundleStill: "",
+    i2iStrength: 0.62,
     commits: [],
     commitId: "",
   };
@@ -690,7 +939,9 @@ function readProject(weapon) {
       }
       next.concept.text = String(data.concept?.text || "");
       next.concept.refs = Array.isArray(data.concept?.refs) ? data.concept.refs.filter((ref) => ref?.src) : [];
+      next.concept.i2iStrength = slotStrength(data.concept, data.i2iStrength);
       next.commitId = String(data.commitId || "");
+      next.i2iStrength = next.concept.i2iStrength;
       if (data.still?.src) {
         next.still = {
           src: String(data.still.src),
@@ -703,6 +954,7 @@ function readProject(weapon) {
         const saved = data.parts?.[part.id];
         next.parts[part.id].text = String(saved?.text || "");
         next.parts[part.id].refs = Array.isArray(saved?.refs) ? saved.refs.filter((ref) => ref?.src) : [];
+        next.parts[part.id].i2iStrength = slotStrength(saved, data.i2iStrength);
       }
     }
     return next;
@@ -714,6 +966,7 @@ function readProject(weapon) {
 function persistProject() {
   const project = builtState.workshop;
   if (!project || !isWorkshopOwner()) return;
+  writeDraft(project);
   try {
     localStorage.setItem(workshopKey(project.weapon), JSON.stringify(project));
     if (project.name && project.name !== "Draft1") localStorage.setItem(lastBundleKey(), project.name);
@@ -774,6 +1027,7 @@ function workshopSpan(count) {
 
 function paintRefs(root, slot) {
   if (!root) return;
+  const history = !isDraft(builtState.workshop);
   root.replaceChildren();
   for (const [index, ref] of (slot.refs || []).entries()) {
     const wrap = document.createElement("div");
@@ -781,12 +1035,22 @@ function paintRefs(root, slot) {
     const img = document.createElement("img");
     img.alt = "";
     img.src = ref.src;
-    const drop = document.createElement("button");
-    drop.type = "button";
-    drop.dataset.refIndex = String(index);
-    drop.textContent = "×";
-    drop.setAttribute("aria-label", "Remove reference");
-    wrap.append(img, drop);
+    if (history) {
+      const open = document.createElement("a");
+      open.href = ref.src;
+      open.target = "_blank";
+      open.rel = "noopener noreferrer";
+      open.className = "workshop-ref-open";
+      open.append(img);
+      wrap.append(open);
+    } else {
+      const drop = document.createElement("button");
+      drop.type = "button";
+      drop.dataset.refIndex = String(index);
+      drop.textContent = "×";
+      drop.setAttribute("aria-label", "Remove reference");
+      wrap.append(img, drop);
+    }
     root.append(wrap);
   }
 }
@@ -799,16 +1063,44 @@ function makeCell(className, span, end) {
   return cell;
 }
 
+function makeI2iStepper(project, slot) {
+  const wrap = document.createElement("div");
+  wrap.className = "workshop-i2i";
+  wrap.dataset.i2i = "1";
+  const enabled = isDraft(project) && hasI2iParent(project);
+  wrap.setAttribute("aria-disabled", enabled ? "false" : "true");
+  const down = document.createElement("button");
+  down.type = "button";
+  down.dataset.i2iDelta = "-1";
+  down.textContent = "<";
+  down.setAttribute("aria-label", "Decrease i2i strength");
+  down.disabled = !enabled;
+  const value = document.createElement("span");
+  value.className = "workshop-i2i-val";
+  value.textContent = i2iLabel(slotStrength(slot, project?.i2iStrength));
+  const up = document.createElement("button");
+  up.type = "button";
+  up.dataset.i2iDelta = "1";
+  up.textContent = ">";
+  up.setAttribute("aria-label", "Increase i2i strength");
+  up.disabled = !enabled;
+  wrap.append(down, value, up);
+  return wrap;
+}
+
 function makeRefCell(slotId, slot, extraClass = "workshop-refcell") {
   const cell = document.createElement("div");
   cell.className = `workshop-cell ${extraClass}`;
   cell.dataset.slot = slotId;
+  const main = document.createElement("div");
+  main.className = "workshop-ref-main";
   const label = document.createElement("span");
   label.className = "workshop-ref-label";
   label.textContent = "Ref";
   const refs = document.createElement("div");
   refs.className = "workshop-refs";
-  cell.append(label, refs);
+  main.append(label, refs);
+  cell.append(main, makeI2iStepper(builtState.workshop, slot));
   paintRefs(refs, slot);
   return cell;
 }
@@ -821,6 +1113,10 @@ function makeChatCell(slotId, slot, withToggle) {
   area.placeholder = "chat";
   area.value = slot.text;
   area.dataset.slot = slotId;
+  if (!isDraft(builtState.workshop)) {
+    area.readOnly = true;
+    area.tabIndex = -1;
+  }
   cell.append(area);
   if (withToggle) {
     const toggle = document.createElement("button");
@@ -860,7 +1156,8 @@ function renderWorkshop({ keepBar = false } = {}) {
     project.colWeights = kit.map(() => 1);
   }
 
-  workshopTable.className = `workshop-table${project.chatOpen ? " is-chat-open" : ""}`;
+  const history = !isDraft(project);
+  workshopTable.className = `workshop-table${project.chatOpen ? " is-chat-open" : ""}${history ? " is-history" : ""}`;
 
   const bar = document.createElement("div");
   bar.className = "workshop-bar";
@@ -897,15 +1194,15 @@ function renderWorkshop({ keepBar = false } = {}) {
   prev.setAttribute("aria-label", "Previous version");
   const revLabel = document.createElement("span");
   const commitCount = (project.commits || []).length;
-  const commitIndex = currentCommitIndex(project);
-  revLabel.textContent = commitCount ? `Version ${commitIndex + 1}` : "Version 1";
+  const commitIndex = versionIndex(project);
+  revLabel.textContent = `Version ${commitIndex + 1}`;
   prev.disabled = commitIndex <= 0;
   const next = document.createElement("button");
   next.type = "button";
   next.dataset.rev = "1";
   next.textContent = ">";
   next.setAttribute("aria-label", "Next version");
-  next.disabled = commitIndex < 0 || commitIndex >= commitCount - 1;
+  next.disabled = commitIndex >= commitCount;
   rev.append(prev, revLabel, next);
   const publish = document.createElement("button");
   publish.type = "button";
@@ -928,20 +1225,23 @@ function renderWorkshop({ keepBar = false } = {}) {
       part.textContent = col.label;
       body.append(part);
     });
-    kit.forEach((col, index) => {
-      const end = index === kit.length - 1;
-      const mesh = makeCell("workshop-mesh", 0, end);
-      mesh.append(makeSlash());
-      if (!end) {
-        const split = document.createElement("button");
-        split.type = "button";
-        split.className = "workshop-col-split";
-        split.dataset.split = String(index);
-        split.setAttribute("aria-label", "Resize preview");
-        mesh.append(split);
-      }
+    if (history && project.still?.src) {
+      const mesh = makeCell("workshop-mesh is-end workshop-mesh-history");
+      mesh.style.gridColumn = "1 / -1";
+      mesh.classList.add("has-still");
+      const img = document.createElement("img");
+      img.className = "workshop-still";
+      img.alt = "";
+      img.src = project.still.src;
+      mesh.append(img);
       body.append(mesh);
-    });
+    } else {
+      const mesh = makeCell("workshop-mesh is-end");
+      mesh.style.gridColumn = "1 / -1";
+      mesh.classList.add("has-template");
+      mesh.append(makeTemplate(gtKlass(project), "3d"));
+      body.append(mesh);
+    }
     kit.forEach((col, index) => {
       const chat = makeChatCell(col.id, project.parts[col.id], false);
       if (index === kit.length - 1) chat.classList.add("is-end");
@@ -962,7 +1262,8 @@ function renderWorkshop({ keepBar = false } = {}) {
       img.src = project.still.src;
       mesh.append(img);
     } else {
-      mesh.append(makeSlash());
+      mesh.classList.add("has-template");
+      mesh.append(makeTemplate(gtKlass(project), "2d"));
     }
     body.append(mesh);
   }
@@ -977,7 +1278,7 @@ function renderWorkshop({ keepBar = false } = {}) {
   go.type = "button";
   go.className = "workshop-generate";
   go.dataset.generate = "1";
-  go.disabled = generateBusy;
+  go.disabled = !canGenerate(project);
   go.textContent = generateBusy ? "Generating…" : "Generate";
   generateCell.append(go);
   foot.append(footRef, footChat, generateCell);
@@ -996,7 +1297,7 @@ function paintWorkshop(options) {
 }
 
 async function addRefs(slot, files) {
-  if (!slot || !files?.length) return;
+  if (!isDraft(builtState.workshop) || !slot || !files?.length) return;
   const incoming = [...files].filter((file) => file.type.startsWith("image/")).slice(0, 6 - slot.refs.length);
   for (const file of incoming) {
     const src = await readRef(file);
@@ -1022,21 +1323,27 @@ async function openWorkshop(weapon) {
   }
   builtState.building = true;
   builtState.view = "user";
+  builtState.workshopReady = false;
   if (workshopEl) workshopEl.hidden = false;
   document.body.classList.add("is-workshop");
   paintWorkshop();
   syncBuiltChrome();
-  await loadWorkshopBundles(builtState.workshop);
-  await loadWorkshopCommits(builtState.workshop);
-  if (builtState.workshop?.weapon === weapon) {
-    persistProject();
-    paintWorkshop();
+  try {
+    await loadWorkshopBundles(builtState.workshop);
+    await loadWorkshopCommits(builtState.workshop);
+  } finally {
+    if (builtState.workshop?.weapon === weapon) {
+      builtState.workshopReady = true;
+      persistProject();
+      paintWorkshop();
+    }
   }
 }
 
 function closeWorkshop() {
   persistProject();
   builtState.workshop = null;
+  builtState.workshopReady = false;
   if (workshopEl) workshopEl.hidden = true;
   document.body.classList.remove("is-workshop");
 }
@@ -1097,7 +1404,7 @@ function applyExploreStill(swap, src) {
   }
   if (!still) {
     still = document.createElement("img");
-    still.className = "gun-icon gun-still";
+    still.className = "gun-still";
     still.alt = "";
     still.draggable = false;
     still.addEventListener("error", () => {
@@ -1121,14 +1428,56 @@ function applyExploreStill(swap, src) {
   if (icon) icon.hidden = true;
 }
 
+function userPublishItems(publishes) {
+  const user = String(builtState.user?.username || "").trim().toLowerCase();
+  const items = [];
+  for (const list of Object.values(publishes || {})) {
+    for (const item of list) {
+      if (String(item.username || "").toLowerCase() === user) items.push(item);
+    }
+  }
+  return items;
+}
+
+function pickUserBundle(publishes) {
+  const counts = new Map();
+  for (const item of userPublishItems(publishes)) {
+    const name = String(item.bundle || "").trim();
+    if (!name || name === "Draft1") continue;
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  const last = lastBundleName();
+  if (last && last !== "Draft1" && counts.has(last)) return last;
+  let best = "";
+  let high = 0;
+  for (const [name, count] of counts) {
+    if (count >= high) {
+      best = name;
+      high = count;
+    }
+  }
+  return best;
+}
+
+function pickFromPool(pool, randomize, currentSrc) {
+  if (!pool.length) return "";
+  if (!randomize && currentSrc && pool.some((item) => item.src === currentSrc)) return currentSrc;
+  return pool[Math.floor(Math.random() * pool.length)].src;
+}
+
 function paintExploreStills(publishes, randomize) {
   if (!board || !publishes) return;
+  const mine = builtState.view === "user";
+  const user = String(builtState.user?.username || "").trim().toLowerCase();
+  if (mine && builtState.sort === "bundle") {
+    if (randomize || !builtState.userBundle) builtState.userBundle = pickUserBundle(publishes);
+  }
+  const bundle = mine && builtState.sort === "bundle" ? builtState.userBundle : "";
   for (const cell of board.querySelectorAll(".built-gt[data-weapon]")) {
-    const mine = builtState.view === "user";
-    const user = String(builtState.user?.username || "").trim().toLowerCase();
-    const pool = (publishes[cell.dataset.weapon] || []).filter((item) => !mine || String(item.username || "").toLowerCase() === user);
-    const pick = pool.length ? pool[randomize ? Math.floor(Math.random() * pool.length) : pool.length - 1] : null;
-    applyExploreStill(cell.querySelector(".gun-swap"), pick?.src || "");
+    let pool = (publishes[cell.dataset.weapon] || []).filter((item) => !mine || String(item.username || "").toLowerCase() === user);
+    if (bundle) pool = pool.filter((item) => String(item.bundle || "") === bundle);
+    const src = pickFromPool(pool, Boolean(randomize), cell.dataset.stillSrc || "");
+    applyExploreStill(cell.querySelector(".gun-swap"), src);
   }
 }
 
@@ -1211,12 +1560,16 @@ bundleNameEl?.addEventListener("change", () => {
 });
 sortEl?.addEventListener("change", () => {
   builtState.sort = sortEl.value === "random" ? "random" : "bundle";
+  if (builtState.sort === "bundle") builtState.userBundle = pickUserBundle(builtState.publishes || {});
+  else builtState.userBundle = "";
+  paintExploreStills(builtState.publishes || {}, builtState.sort === "random");
 });
 addBtn?.addEventListener("click", () => {
   if (builtState.workshop) {
     closeWorkshop();
     builtState.building = false;
     syncBuiltChrome();
+    paintExploreStills(builtState.publishes || {}, false);
     return;
   }
   builtState.building = !builtState.building;
@@ -1247,10 +1600,7 @@ workshopEl?.addEventListener("click", (event) => {
   }
   const revBtn = event.target.closest("[data-rev]");
   if (revBtn) {
-    const commits = project.commits || [];
-    const index = currentCommitIndex(project) + Number(revBtn.dataset.rev);
-    if (index < 0 || index >= commits.length) return;
-    applyCommit(project, commits[index]);
+    if (!walkVersion(project, Number(revBtn.dataset.rev))) return;
     persistProject();
     paintWorkshop();
     return;
@@ -1283,6 +1633,7 @@ workshopEl?.addEventListener("click", (event) => {
   }
   const cut = event.target.closest("[data-ref-index]");
   if (cut) {
+    if (!isDraft(project)) return;
     const cell = cut.closest("[data-slot]");
     const slot = slotOf(cell?.dataset.slot);
     if (slot) {
@@ -1292,6 +1643,25 @@ workshopEl?.addEventListener("click", (event) => {
     }
     return;
   }
+  const i2iBtn = event.target.closest("[data-i2i-delta]");
+  if (i2iBtn) {
+    event.preventDefault();
+    const enabled = isDraft(project) && hasI2iParent(project);
+    if (!enabled) return;
+    const cell = i2iBtn.closest("[data-slot]");
+    const slot = slotOf(cell?.dataset.slot);
+    if (!slot) return;
+    const next = clampI2i(slotStrength(slot, project.i2iStrength) + Number(i2iBtn.dataset.i2iDelta) * 0.01);
+    slot.i2iStrength = next;
+    if (cell?.dataset.slot === "concept") project.i2iStrength = next;
+    persistProject();
+    const label = i2iBtn.parentElement?.querySelector(".workshop-i2i-val");
+    if (label) label.textContent = i2iLabel(next);
+    return;
+  }
+  if (event.target.closest("[data-i2i]")) return;
+  if (event.target.closest(".workshop-ref-open")) return;
+  if (!isDraft(project)) return;
   const refCell = event.target.closest(".workshop-refcell, .workshop-foot.is-ref");
   if (refCell && workshopFile) {
     workshopAttachSlot = refCell.dataset.slot || "concept";
@@ -1312,7 +1682,7 @@ workshopEl?.addEventListener("focusout", (event) => {
 });
 workshopEl?.addEventListener("input", (event) => {
   const project = builtState.workshop;
-  if (!project) return;
+  if (!project || !isDraft(project)) return;
   if (event.target.dataset.workshopName) {
     return;
   }
@@ -1321,11 +1691,12 @@ workshopEl?.addEventListener("input", (event) => {
     if (slot) {
       slot.text = event.target.value;
       queuePersist();
-      if (event.target.dataset.slot === "concept") syncPublishButton();
+      syncGenerateButton();
     }
   }
 });
 workshopEl?.addEventListener("dragover", (event) => {
+  if (!isDraft(builtState.workshop)) return;
   const cell = event.target.closest(".workshop-refcell, .workshop-foot.is-ref");
   if (!cell) return;
   event.preventDefault();
@@ -1336,6 +1707,7 @@ workshopEl?.addEventListener("dragleave", (event) => {
   cell?.classList.remove("is-drop");
 });
 workshopEl?.addEventListener("drop", async (event) => {
+  if (!isDraft(builtState.workshop)) return;
   const cell = event.target.closest(".workshop-refcell, .workshop-foot.is-ref");
   if (!cell) return;
   event.preventDefault();
@@ -1388,9 +1760,35 @@ function readRef(file) {
   });
 }
 
+async function repairLiveStills() {
+  if (!isWorkshopOwner()) return;
+  try {
+    if (sessionStorage.getItem("valocker-still-repair") === "1") return;
+  } catch {
+    /* continue */
+  }
+  try {
+    const response = await fetch(workshopApi("/api/workshop/repair"), {
+      method: "POST",
+      credentials: "include",
+    });
+    if (!response.ok) return;
+    try {
+      sessionStorage.setItem("valocker-still-repair", "1");
+    } catch {
+      /* quota */
+    }
+    await loadExploreStills(true);
+  } catch {
+    /* keep live stills */
+  }
+}
+
 syncBuiltChrome();
 loadBuiltSession().then((user) => {
   builtState.user = user;
   if (user?.username) rememberUsername(user.username);
   syncBuiltChrome();
+  paintExploreStills(builtState.publishes || {}, false);
+  repairLiveStills();
 });

@@ -63,8 +63,11 @@ create table if not exists workshop_commits (
   notes text not null default '',
   prompt text not null default '',
   still_path text not null default '',
+  form text not null default '',
   created_at timestamptz not null default now()
 );
+
+alter table workshop_commits add column if not exists form text not null default '';
 
 create table if not exists workshop_publishes (
   user_id bigint not null references users (id) on delete cascade,

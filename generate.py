@@ -5,13 +5,17 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
+from io import BytesIO
 from typing import Any
 
+from PIL import Image
+
 from store import generate_usage, refund_generate, reserve_generate
-from workshop_vault import read_local_still
+from workshop_vault import list_all_commits, read_local_ref, read_local_still, replace_still
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 FAL_QUEUE = "https://queue.fal.run/{model}"
@@ -22,6 +26,9 @@ STILL_W = 1280
 STILL_H = 720
 MAX_REFS = 4
 MAX_REF_CHARS = 400_000
+REMBG_TRIES = 2
+DEFAULT_STRENGTH = 0.62
+_REF_PATH = re.compile(r"/api/workshop/ref/([\w-]+)/([a-z0-9_-]+)/(\d+)(?:/)?$", re.I)
 
 PART_KITS = {
     "sidearm": [("slide", "Slide"), ("frame", "Frame"), ("mag", "Mag")],
@@ -65,7 +72,15 @@ Hard constraints you must include in the prompt:
 - isolated gun only, flat solid light-grey studio backdrop, no floor shadow spill
 - keep the named class parts; no extra attachments
 - no character, no blood, no real firearm brand
+If this is a revision of an existing still, apply ONLY the new notes and refs; unmentioned parts stay as in the parent still.
+If the parent is a structure template (blocky gray gun silhouette), paint the cosmetic onto that outline. Do not change the silhouette, add barrels, or invent extra parts.
+Each part lists an i2i strength 0-100%: 0 means keep that part as in the parent still, 100 means restyle it from notes and refs. Honor those rates.
 No markdown. No preface. Prompt only."""
+
+COMPOSE_REVISION = """This request revises an existing still (the image-to-image parent).
+Apply ONLY the user's new notes and attached refs.
+Honor each part's i2i strength: low keeps that part, high restyles it.
+Do not restyle, recolor, or add parts they did not mention."""
 
 
 class GenerateError(Exception):
@@ -160,6 +175,7 @@ def sanitize_blueprint(body: dict) -> dict:
             "label": label,
             "text": _clip(slot.get("text"), 800),
             "refs": _sanitize_refs(slot.get("refs")),
+            "strength": clamp_strength(slot.get("strength") if slot.get("strength") is not None else slot.get("i2iStrength")),
         })
     return {
         "weapon": weapon,
@@ -168,9 +184,54 @@ def sanitize_blueprint(body: dict) -> dict:
         "concept": {
             "text": _clip(concept.get("text"), 2000),
             "refs": _sanitize_refs(concept.get("refs")),
+            "strength": clamp_strength(
+                concept.get("strength") if concept.get("strength") is not None else body.get("strength")
+            ),
         },
         "parts": parts,
     }
+
+
+def _ref_from_bytes(payload: bytes, ctype: str) -> dict[str, str] | None:
+    if not payload:
+        return None
+    mime = str(ctype or "image/png").split(";", 1)[0].strip().lower()
+    if mime not in {"image/jpeg", "image/png", "image/webp"}:
+        mime = "image/png"
+    data = base64.b64encode(payload).decode("ascii")
+    if not data or len(data) > MAX_REF_CHARS:
+        return None
+    return {"mime": mime, "data": data}
+
+
+def _load_ref_pointer(src: str) -> dict[str, str] | None:
+    raw = str(src or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("data:image/"):
+        match = re.match(r"^data:(image/(?:jpeg|png|webp));base64,([\s\S]+)$", raw, re.I)
+        if not match:
+            return None
+        data = "".join(match.group(2).split())
+        if not data or len(data) > MAX_REF_CHARS:
+            return None
+        return {"mime": match.group(1).lower(), "data": data}
+    path = _REF_PATH.search(raw)
+    if path:
+        found = read_local_ref(path.group(1), path.group(2), int(path.group(3)))
+        if found:
+            return _ref_from_bytes(*found)
+    if raw.startswith("https://") or raw.startswith("http://"):
+        try:
+            req = urllib.request.Request(raw, method="GET")
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                payload = resp.read()
+                ctype = str(resp.headers.get("Content-Type") or "image/png")
+        except (OSError, urllib.error.URLError):
+            return None
+        if payload and len(payload) <= 4_000_000:
+            return _ref_from_bytes(payload, ctype)
+    return None
 
 
 def _sanitize_refs(raw: Any) -> list[dict[str, str]]:
@@ -180,15 +241,21 @@ def _sanitize_refs(raw: Any) -> list[dict[str, str]]:
     for item in raw:
         if len(cleaned) >= MAX_REFS:
             break
+        if isinstance(item, str):
+            loaded = _load_ref_pointer(item)
+            if loaded:
+                cleaned.append(loaded)
+            continue
         if not isinstance(item, dict):
             continue
         mime = str(item.get("mime") or "").strip().lower()
         data = "".join(str(item.get("data") or "").split())
-        if mime not in {"image/jpeg", "image/png", "image/webp"}:
+        if mime in {"image/jpeg", "image/png", "image/webp"} and data and len(data) <= MAX_REF_CHARS:
+            cleaned.append({"mime": mime, "data": data})
             continue
-        if not data or len(data) > MAX_REF_CHARS:
-            continue
-        cleaned.append({"mime": mime, "data": data})
+        loaded = _load_ref_pointer(str(item.get("src") or item.get("url") or ""))
+        if loaded:
+            cleaned.append(loaded)
     return cleaned
 
 
@@ -205,10 +272,14 @@ def blueprint_text(blueprint: dict) -> str:
         f"Name: {blueprint['name']}",
         f"Overall notes: {blueprint['concept']['text'] or '(empty)'}",
         f"Overall refs: {len(blueprint['concept']['refs'])}",
+        f"Overall i2i strength: {int(round(float(blueprint['concept'].get('strength') or DEFAULT_STRENGTH) * 100))}%",
     ]
     for part in blueprint["parts"]:
         lines.append(f"{part['label']} notes: {part['text'] or '(empty)'}")
         lines.append(f"{part['label']} refs: {len(part['refs'])}")
+        lines.append(
+            f"{part['label']} i2i strength: {int(round(float(part.get('strength') or DEFAULT_STRENGTH) * 100))}%"
+        )
     return "\n".join(lines)
 
 
@@ -222,10 +293,11 @@ def collect_refs(blueprint: dict) -> list[dict[str, str]]:
     return refs[:MAX_REFS]
 
 
-def compose_prompt(blueprint: dict) -> str:
+def compose_prompt(blueprint: dict, revision: bool = False) -> str:
     model = (os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI).strip()
     key = os.environ["GEMINI_API_KEY"].strip()
-    parts: list[dict[str, Any]] = [{"text": blueprint_text(blueprint)}]
+    lead = COMPOSE_REVISION + "\n\n" if revision else ""
+    parts: list[dict[str, Any]] = [{"text": lead + blueprint_text(blueprint)}]
     for ref in collect_refs(blueprint):
         parts.append({"inline_data": {"mime_type": ref["mime"], "data": ref["data"]}})
     payload = _http_json(
@@ -310,7 +382,17 @@ def submit_fal(model: str, body: dict) -> dict:
     return payload
 
 
-def submit_flux(prompt: str, base_src: str = "") -> dict:
+def clamp_strength(raw: Any) -> float:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = DEFAULT_STRENGTH
+    if value > 1:
+        value = value / 100.0
+    return max(0.0, min(1.0, round(value, 2)))
+
+
+def submit_flux(prompt: str, base_src: str = "", strength: float = DEFAULT_STRENGTH) -> dict:
     source = resolve_base_src(base_src)
     if source:
         return submit_fal(
@@ -318,7 +400,7 @@ def submit_flux(prompt: str, base_src: str = "") -> dict:
             {
                 "prompt": prompt,
                 "image_url": source,
-                "strength": 0.62,
+                "strength": clamp_strength(strength),
                 "num_images": 1,
                 "output_format": "png",
                 "enable_safety_checker": True,
@@ -367,12 +449,93 @@ def poll_flux(job: dict) -> str:
     raise GenerateError("Painter timed out")
 
 
-def cutout_still(sample: str) -> str:
+def _fetch_bytes(url: str) -> bytes:
+    req = urllib.request.Request(url, method="GET")
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        raw = resp.read()
+    if not raw or len(raw) > 4_000_000:
+        raise GenerateError("Still is empty", 502, refund=True)
+    return raw
+
+
+def _load_rgba(raw: bytes) -> Image.Image:
+    image = Image.open(BytesIO(raw))
+    return image.convert("RGBA")
+
+
+def has_cutout(image: Image.Image) -> bool:
+    alpha = image.getchannel("A")
+    hist = alpha.histogram()
+    clear = sum(hist[:16])
+    return clear > (image.size[0] * image.size[1] * 0.04)
+
+
+def faces_right(image: Image.Image) -> bool:
+    alpha = image.getchannel("A")
+    bbox = alpha.getbbox()
+    if not bbox:
+        return False
+    crop = alpha.crop(bbox)
+    width, height = crop.size
+    band = max(1, int(width * 0.18))
+    left = sum(crop.crop((0, 0, band, height)).getdata())
+    right = sum(crop.crop((width - band, 0, width, height)).getdata())
+    return right < left * 0.88
+
+
+def encode_png(image: Image.Image) -> str:
+    buf = BytesIO()
+    image.save(buf, format="PNG", optimize=True)
+    return f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
+
+
+def punch_still(sample: str) -> Image.Image:
+    last_error: Exception | None = None
+    for _ in range(REMBG_TRIES):
+        try:
+            job = submit_fal("fal-ai/imageutils/rembg", {"image_url": sample})
+            punched = poll_flux(job)
+            image = _load_rgba(_fetch_bytes(punched))
+            if has_cutout(image):
+                return image
+        except GenerateError as error:
+            last_error = error
+    raise GenerateError("Cutout failed", 502, refund=True) from last_error
+
+
+def face_left(image: Image.Image) -> Image.Image:
+    if faces_right(image):
+        return image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    return image
+
+
+def prep_still(sample: str) -> str:
+    return encode_png(face_left(punch_still(sample)))
+
+
+def _raw_from_src(src: str) -> bytes:
+    raw = str(src or "").strip()
+    if raw.startswith("data:image/"):
+        return base64.b64decode(raw.split(",", 1)[1])
+    resolved = resolve_base_src(raw) or raw
+    if resolved.startswith("data:image/"):
+        return base64.b64decode(resolved.split(",", 1)[1])
+    if resolved.startswith("http"):
+        return _fetch_bytes(resolved)
+    raise GenerateError("Still is missing", 400)
+
+
+def prep_existing_still(src: str) -> str:
+    source = resolve_base_src(src) or str(src or "").strip()
+    if not source:
+        raise GenerateError("Still is missing", 400)
     try:
-        job = submit_fal("fal-ai/imageutils/rembg", {"image_url": sample})
-        return poll_flux(job)
+        return prep_still(source)
     except GenerateError:
-        return sample
+        image = _load_rgba(_raw_from_src(src))
+        if not has_cutout(image):
+            raise GenerateError("Cutout failed", 502)
+        return encode_png(face_left(image))
 
 
 def still_src(sample: str) -> str:
@@ -399,21 +562,42 @@ def run_generate(user_id: int, body: dict) -> dict[str, Any]:
     used = generate_usage(user_id)
     if used >= cap:
         raise GenerateError(f"Daily generate cap reached ({cap})", 429)
-    prompt = compose_prompt(blueprint)
+    base_src = str(body.get("base_src") or "")
+    prompt = compose_prompt(blueprint, revision=bool(resolve_base_src(base_src)))
     try:
         used, cap = reserve_generate(user_id, cap)
     except ValueError as error:
         raise GenerateError(str(error), 429) from error
     try:
-        job = submit_flux(prompt, str(body.get("base_src") or ""))
+        job = submit_flux(prompt, base_src, body.get("strength") if body.get("strength") is not None else blueprint["concept"].get("strength"))
+        sample = poll_flux(job)
+        src = prep_still(sample)
     except GenerateError as error:
         refund_generate(user_id)
         raise error
-    sample = cutout_still(poll_flux(job))
     return {
-        "src": still_src(sample),
+        "src": src,
         "prompt": prompt,
         "used": used,
         "cap": cap,
         "remaining": max(0, cap - used),
     }
+
+
+def repair_stills(user_id: int) -> dict[str, Any]:
+    require_keys()
+    repaired = 0
+    skipped = 0
+    failed = 0
+    for commit in list_all_commits(user_id):
+        src = str(commit.get("src") or "").strip()
+        if not src:
+            skipped += 1
+            continue
+        try:
+            next_src = prep_existing_still(src)
+            replace_still(user_id, commit["id"], next_src)
+            repaired += 1
+        except (GenerateError, ValueError, OSError, urllib.error.URLError):
+            failed += 1
+    return {"ok": True, "repaired": repaired, "skipped": skipped, "failed": failed}
