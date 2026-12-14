@@ -1,0 +1,114 @@
+{
+  "note": "Type 2 right-side only. Edge-walked from blender/ref/ak47-type2.png. Not AKM, not Type 3.",
+  "catch_paddle": {
+    "why": "Magazine-release lever. Pivots in the trigger-guard front channel; press forward to drop the mag. Type 2 face is thicker with angled side cuts. Bottom is rounded, not square.",
+    "left": [
+      [0.482, 0.014],
+      [0.483, 0.013],
+      [0.484, 0.012],
+      [0.484, 0.008],
+      [0.484, 0.004],
+      [0.483, 0.000],
+      [0.483, -0.004],
+      [0.483, -0.006],
+      [0.484, -0.008],
+      [0.486, -0.009],
+      [0.488, -0.010],
+      [0.491, -0.011]
+    ],
+    "right": [
+      [0.502, 0.014],
+      [0.501, 0.013],
+      [0.501, 0.012],
+      [0.501, 0.008],
+      [0.501, 0.004],
+      [0.501, 0.000],
+      [0.501, -0.004],
+      [0.501, -0.006],
+      [0.501, -0.008],
+      [0.501, -0.009],
+      [0.500, -0.010],
+      [0.498, -0.011]
+    ]
+  },
+  "catch_finger": {
+    "why": "Hook on the lever. Grabs the magazine front lug until the paddle is pressed and the hook rotates off.",
+    "left": [
+      [0.4888, -0.010],
+      [0.4894, -0.013],
+      [0.4898, -0.016],
+      [0.4902, -0.019],
+      [0.4906, -0.022]
+    ],
+    "right": [
+      [0.4930, -0.010],
+      [0.4924, -0.013],
+      [0.4918, -0.016],
+      [0.4914, -0.019],
+      [0.4910, -0.022]
+    ]
+  },
+  "catch_pin": {
+    "why": "Pivot axle of the mag-catch lever, flared in the guard channel.",
+    "xz": [0.494, 0.004]
+  },
+  "trigger_blade": {
+    "why": "Double-hook FCG trigger. Side view is the finger blade: stem hangs from the trigger pin, pad is where the finger sits. Hooks live inside the receiver.",
+    "left": [
+      [0.539, 0.008],
+      [0.539, 0.005],
+      [0.538, 0.002],
+      [0.537, -0.001],
+      [0.535, -0.004],
+      [0.532, -0.007],
+      [0.528, -0.009],
+      [0.523, -0.011],
+      [0.518, -0.013],
+      [0.515, -0.014],
+      [0.516, -0.015]
+    ],
+    "right": [
+      [0.544, 0.008],
+      [0.544, 0.005],
+      [0.544, 0.002],
+      [0.543, -0.001],
+      [0.542, -0.004],
+      [0.540, -0.007],
+      [0.538, -0.009],
+      [0.535, -0.011],
+      [0.531, -0.013],
+      [0.527, -0.014],
+      [0.524, -0.015]
+    ]
+  },
+  "guard_strap": {
+    "why": "Stamped D riveted with the mag catch as one floor plate. Oversized for gloves. Stiffens the magwell. Front wall of the D is the catch; strap is bottom plus rear.",
+    "center": [
+      [0.500, -0.011],
+      [0.499, -0.013],
+      [0.500, -0.015],
+      [0.502, -0.017],
+      [0.505, -0.019],
+      [0.510, -0.020],
+      [0.516, -0.021],
+      [0.524, -0.021],
+      [0.532, -0.021],
+      [0.538, -0.019],
+      [0.544, -0.016],
+      [0.548, -0.012],
+      [0.550, -0.007],
+      [0.551, -0.002],
+      [0.552, 0.003],
+      [0.553, 0.006]
+    ],
+    "half_w": [0.0022, 0.0023, 0.0024, 0.0025, 0.0025, 0.0025, 0.0024, 0.0024, 0.0024, 0.0023, 0.0023, 0.0022, 0.0021, 0.0021, 0.0020, 0.0020]
+  },
+  "hammer_pin": {
+    "why": "Hammer axis through the milled wall. Visible because Type 2 has no side rivet heads.",
+    "xz": [0.494, 0.048]
+  },
+  "trigger_pin": {
+    "why": "Trigger axis. The blade in the D rotates on this pin.",
+    "xz": [0.546, 0.048]
+  }
+}

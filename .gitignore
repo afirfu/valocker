@@ -10,5 +10,6 @@ data/stills/
 data/refs/
 *.blend1
 .cursor/
+blender/out/
 
 .vercel

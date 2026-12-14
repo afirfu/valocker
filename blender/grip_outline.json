@@ -1,0 +1,41 @@
+{
+  "note": "Haynes Type 2 grip. Stretched hang ~half mag, slimmer body, round rims. No stripes.",
+  "read": {
+    "angle": "Front ~20 deg toward the stock. Back follows the wood then rounds at the heel.",
+    "width": "T ~52mm under the mill. Body ~42mm after the cinch.",
+    "length": "Hang 100mm. Mag mesh Z-span 169mm, about half plus a stretch.",
+    "material": "One-piece hardwood. Type 2. Round rims, not a brick. No checkering boxes.",
+    "connects": "Mill floor z=0.016. Front of T at the D rear. Horn under mill. Long screw through the toe."
+  },
+  "stations": [
+    [0.5540, 0.6063, 0.0160],
+    [0.5540, 0.6070, 0.0097],
+    [0.5540, 0.6058, 0.0033],
+    [0.5571, 0.5999, -0.0008],
+    [0.5601, 0.5989, -0.0072],
+    [0.5633, 0.6017, -0.0135],
+    [0.5679, 0.6081, -0.0219],
+    [0.5724, 0.6136, -0.0303],
+    [0.5759, 0.6181, -0.0388],
+    [0.5793, 0.6217, -0.0472],
+    [0.5816, 0.6224, -0.0556],
+    [0.5836, 0.6224, -0.0619],
+    [0.5863, 0.6207, -0.0683],
+    [0.5886, 0.6174, -0.0735],
+    [0.5915, 0.6125, -0.0777],
+    [0.5940, 0.6080, -0.0808],
+    [0.5960, 0.6045, -0.0829],
+    [0.5975, 0.6025, -0.0840]
+  ],
+  "y0": -0.0125,
+  "y1": 0.0125,
+  "screw": {
+    "why": "Type 2 long screw through the toe into the mill boss.",
+    "x0": 0.594,
+    "x1": 0.604,
+    "y0": -0.004,
+    "y1": 0.004,
+    "z0": -0.086,
+    "z1": -0.081
+  }
+}

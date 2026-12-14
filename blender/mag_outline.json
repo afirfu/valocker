@@ -1,0 +1,32 @@
+{
+  "note": "Constant-width banana. Shifted toward the grip. Top seats in magwell (rear 0.476, small gap to the catch at 0.482). Floor is a straight cut, not a hooked toe.",
+  "half_w": 0.030,
+  "center": [
+    [0.446, 0.016],
+    [0.446, 0.006],
+    [0.445, -0.002],
+    [0.442, -0.012],
+    [0.438, -0.022],
+    [0.433, -0.032],
+    [0.427, -0.042],
+    [0.420, -0.052],
+    [0.412, -0.062],
+    [0.403, -0.072],
+    [0.393, -0.082],
+    [0.383, -0.092],
+    [0.373, -0.102],
+    [0.363, -0.112],
+    [0.353, -0.122],
+    [0.343, -0.132]
+  ],
+  "ribs": {
+    "why": "Longitudinal stamps along the banana. Same width the whole way.",
+    "count": 5,
+    "y0": 0.013,
+    "y1": 0.0162
+  },
+  "floor_ribs": {
+    "why": "Shallow stamps on a straight floor-plate face. Not a hooked cap.",
+    "from_end": 3
+  }
+}
